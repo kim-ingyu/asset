@@ -246,10 +246,10 @@
     <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 sm:gap-5">
       <div class="hidden sm:block card p-4 sm:p-5 overflow-x-auto scrollbar-thin">
         <p class="text-[12px] sm:text-[13px] font-semibold mb-1 text-[var(--ink-dim)]">테이블 1 · 종목별 수익 기여도 (보유 기준)</p>
-        <p class="text-[10px] sm:text-[11px] text-[var(--ink-dim)] mb-3">개별 종목 평가손익 ÷ 전체 총 매입액 × 100</p>
+        <p class="text-[10px] sm:text-[11px] text-[var(--ink-dim)] mb-3">개별 종목 평가손익 ÷ 전체 총 매입액 × 100 · 상단 필터 범위의 계좌 합산 (여러 계좌 보유 종목은 클릭 시 계좌별 펼치기)</p>
         <table>
           <thead><tr>
-            <th>종목명</th><th>자산구분</th><th>소유자</th><th>계좌</th><th>보유량</th><th>평균단가</th><th>현재가</th>
+            <th>종목명</th><th>자산구분</th><th>보유량</th><th>평균단가</th><th>현재가</th>
             <th>평가손익</th><th>수익률</th><th>기여도</th>
           </tr></thead>
           <tbody id="holdings-table"></tbody>
@@ -1068,27 +1068,43 @@ function renderHoldingsTable(holdings, totalBuy){
     return; 
   }
   emptyMsg.classList.add('hidden');
-  const sorted = [...holdings].sort((a,b) => b.evalAmount - a.evalAmount);
-  sorted.forEach(h => {
-    const contribution = totalBuy > 0 ? (h.profit / totalBuy) * 100 : 0;
-    const roiColor = h.roi >= 0 ? 'var(--profit)' : 'var(--loss)';
-    const contribColor = contribution >= 0 ? 'var(--profit)' : 'var(--loss)';
+  // 종목명 기준 합산: 보유량 합계, 평균단가 = 잔여 매입원가 합 ÷ 보유량 합, 현재가 = 평가금액 합 ÷ 보유량 합
+  const cells = (label, qty, cost, ev) => {
+    const profit = ev - cost, roi = cost > 0 ? profit / cost * 100 : 0;
+    const contribution = totalBuy > 0 ? (profit / totalBuy) * 100 : 0;
+    return `${label}
+      <td class="mono">${fmtNum(qty)}</td>
+      <td class="mono">${fmtNum(cost / qty)}</td>
+      <td class="mono">${fmtNum(ev / qty)}</td>
+      <td class="mono ${profit>0?'text-[var(--profit)]':profit<0?'text-[var(--loss)]':''}">${fmtWon(profit)}</td>
+      <td class="mono" style="color:${pnlColor(roi)}">${signed(roi, 2)}%</td>
+      <td class="mono" style="color:${pnlColor(contribution)}">${signed(contribution, 2)}%</td>`;
+  };
+  consolidate(holdings).forEach(g => {
+    const multi = g.parts.length > 1;
     const tr = document.createElement('tr');
     tr.className = "clickable-row";
-    tr.onclick = () => openStockDetailModal(h.owner, h.account, h.name);
-    tr.innerHTML = `
-      <td class="font-medium hover:underline text-[var(--gold-soft)]">${escapeHtml(h.name)}</td>
-      <td><span class="asset-chip">${escapeHtml(h.assetClass)}</span></td>
-      <td>${h.owner}</td>
-      <td>${accountShort(h.account)}</td>
-      <td class="mono">${fmtNum(h.netQty)}</td>
-      <td class="mono">${fmtNum(h.avgBuyPrice)}</td>
-      <td class="mono">${fmtNum(h.currentPrice)}</td>
-      <td class="mono ${h.profit>0?'text-[var(--profit)]':h.profit<0?'text-[var(--loss)]':''}">${fmtWon(h.profit)}</td>
-      <td class="mono" style="color:${roiColor}">${h.roi>=0?'+':''}${h.roi.toFixed(2)}%</td>
-      <td class="mono" style="color:${contribColor}">${contribution>=0?'+':''}${contribution.toFixed(2)}%</td>
-    `;
+    tr.innerHTML = cells(`
+      <td class="font-medium hover:underline text-[var(--gold-soft)]">${escapeHtml(g.name)}${multi ? ` <span class="text-[10px] text-[var(--ink-dim)]">▸ ${g.parts.length}개 계좌</span>` : ''}</td>
+      <td><span class="asset-chip">${escapeHtml(g.cls)}</span></td>`, g.qty, g.cost, g.ev);
     tbody.appendChild(tr);
+    if (!multi) { const h = g.parts[0]; tr.onclick = () => openStockDetailModal(h.owner, h.account, h.name); return; }
+    const subs = [...g.parts].sort((a, b) => b.evalAmount - a.evalAmount).map(h => {
+      const sr = document.createElement('tr');
+      sr.className = "clickable-row hidden";
+      sr.style.background = 'var(--surface-2)';
+      sr.onclick = () => openStockDetailModal(h.owner, h.account, h.name);
+      sr.innerHTML = cells(`
+        <td class="text-xs text-[var(--ink-dim)] hover:underline" style="padding-left:22px">└ ${h.owner} · ${accountShort(h.account)}</td><td></td>`, h.netQty, h.remainingCost, h.evalAmount);
+      tbody.appendChild(sr);
+      return sr;
+    });
+    const arrow = tr.querySelector('td span');
+    tr.onclick = () => {
+      const open = subs[0].classList.contains('hidden');
+      subs.forEach(sr => sr.classList.toggle('hidden', !open));
+      arrow.textContent = `${open ? '▾' : '▸'} ${g.parts.length}개 계좌`;
+    };
   });
 }
 
