@@ -575,13 +575,13 @@
   <!-- TAB 8: NAMU IMPORT -->
   <section id="tab-import" class="hidden fade-in">
     <div class="card p-4 sm:p-5 mb-4">
-      <p class="text-[13px] sm:text-[14px] font-semibold mb-1 gold-text">나무증권 거래내역(.xls) 업로드 · 누적</p>
+      <p class="text-[13px] sm:text-[14px] font-semibold mb-1 gold-text">나무증권 거래내역(.csv · .xls) 업로드 · 누적</p>
       <p class="text-[11px] sm:text-xs text-[var(--ink-dim)] mb-3">파일을 분석해 신규/중복/오류를 먼저 보여드립니다. 확인 후 [원장에 누적 반영]을 눌러야 저장됩니다. 같은 파일을 다시 올려도 중복은 자동 제외됩니다.</p>
       <div class="grid grid-cols-2 gap-3 mb-3">
         <div><label class="block text-[11px] text-[var(--ink-dim)] mb-1">소유자</label><select id="imp-owner" class="w-full"><option value="김인규">김인규</option><option value="김혜영">김혜영</option></select></div>
         <div><label class="block text-[11px] text-[var(--ink-dim)] mb-1">계좌</label><select id="imp-account" class="w-full"><option value="연금저축">연금저축계좌</option><option value="ISA">ISA</option><option value="종합매매">종합매매</option></select></div>
       </div>
-      <input type="file" id="imp-file" accept=".xls,.xlsx,.html,.htm" class="mb-3 w-full text-xs sm:text-sm">
+      <input type="file" id="imp-file" accept=".csv,.xls,.xlsx,.html,.htm" class="mb-3 w-full text-xs sm:text-sm">
       <button id="imp-analyze-btn" class="btn-gold w-full sm:w-auto">파일 분석 (미리보기)</button>
       <p id="imp-msg" class="text-[12px] mt-2 hidden"></p>
     </div>
@@ -2093,17 +2093,50 @@ function renderConsolidated(hs){
   }).join('') : '<p class="empty-state">보유 종목이 없습니다.</p>';
 }
 
-/* ---- 나무증권 .xls (HTML 테이블, EUC-KR) 파싱 ---- */
-function parseNamuBuffer(buf){
+/* ---- 나무증권 거래내역 파싱 : .csv (UTF-8/EUC-KR) · .xls (HTML 테이블, EUC-KR) ---- */
+function decodeText(u8){
+  if (u8[0] === 0xEF && u8[1] === 0xBB && u8[2] === 0xBF) return new TextDecoder('utf-8').decode(u8.subarray(3));
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(u8); } catch (e) { return new TextDecoder('euc-kr').decode(u8); }
+}
+function parseCsv(txt){
+  txt = txt.replace(/^\uFEFF/, '');
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < txt.length; i++) {
+    const ch = txt[i];
+    if (q) {
+      if (ch === '"') { if (txt[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+      else cell += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && txt[i + 1] === '\n') i++;
+      row.push(cell); rows.push(row); row = []; cell = '';
+    } else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter(r => r.some(c => c.trim())).map(r => r.map(c => c.replace(/^=/, '').replace(/\s+/g, ' ').trim()));
+}
+function parseNamuBuffer(buf, fname){
   const u8 = new Uint8Array(buf);
+  if (/\.csv$/i.test(fname || '')) return parseCsv(decodeText(u8));
   if (u8[0] === 0xD0 && u8[1] === 0xCF && typeof XLSX !== 'undefined') {   // 진짜 BIFF .xls 대비
     const wb = XLSX.read(buf, { type: 'array' });
     return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' }).map(r => r.map(c => String(c).trim()));
   }
   let txt = new TextDecoder('euc-kr').decode(buf);
   if (!/거래유형/.test(txt)) txt = new TextDecoder('utf-8').decode(buf);
+  if (!/<tr/i.test(txt)) return parseCsv(decodeText(u8));                 // 확장자 없이 받은 CSV 대비
   const doc = new DOMParser().parseFromString(txt, 'text/html');
   return [...doc.querySelectorAll('tr')].map(tr => [...tr.children].map(c => c.textContent.replace(/\s+/g, ' ').trim()));
+}
+/* CSV에는 ‘거래유형’ 열이 없어 적요(=xls 상세내용)로 매수/매도/입금/출금을 판정. 기존 xls 업로드분과 중복키가 동일하게 만들어짐 */
+function namuTypeFromDetail(de){
+  if (/취소|정정/.test(de)) return de;
+  if (/매수/.test(de)) return '매수';
+  if (/매도/.test(de)) return '매도';
+  if (/출금|환수/.test(de)) return '출금';
+  if (/입금|이용료|배당|분배|지원금/.test(de)) return '입금';
+  return de;
 }
 function guessClass(n){
   if (/S&P|나스닥|NASDAQ|미국|해외/i.test(n)) return '미국주식';
@@ -2113,15 +2146,17 @@ function guessClass(n){
   return UNCLASSIFIED;
 }
 function analyzeNamu(rows, owner, account){
-  const hi = rows.findIndex(r => r.includes('거래유형'));
-  if (hi < 0) throw new Error("나무증권 거래내역 형식(‘거래유형’ 열)을 찾지 못했습니다.");
-  const H = rows[hi], ix = n => H.indexOf(n);
-  const C = { d: ix('실거래일자'), ty: ix('거래유형'), de: ix('상세내용'), nm: ix('종목명'), q: ix('수량'), p: ix('단가'), s: ix('정산금액'), b: ix('잔고'), f: ix('수수료'), tx: ix('세금'), td: ix('거래일자') };
-  ['d', 'ty', 'de', 'nm', 'q', 'p', 's'].forEach(k => { if (C[k] < 0) throw new Error('필수 열이 없습니다: ' + k); });
+  const hi = rows.findIndex(r => r.includes('거래유형') || r.includes('적요코드한글약명'));
+  if (hi < 0) throw new Error("나무증권 거래내역 형식(‘거래유형’ 또는 ‘적요코드한글약명’ 열)을 찾지 못했습니다.");
+  const H = rows[hi], ix = (...ns) => { for (const n of ns) { const i = H.indexOf(n); if (i >= 0) return i; } return -1; };   // 앞: xls 열이름, 뒤: csv 열이름
+  const C = { d: ix('실거래일자'), ty: ix('거래유형'), de: ix('상세내용', '적요코드한글약명'), nm: ix('종목명', '종목한글명'), q: ix('수량', '거래수량'), p: ix('단가', '거래단가'),
+    s: ix('정산금액'), b: ix('잔고', '거래후잔고수량'), f: ix('수수료', '거래발생수수료'), tx: ix('세금', '세금합계'), td: ix('거래일자') };
+  ['d', 'de', 'nm', 'q', 'p', 's'].forEach(k => { if (C[k] < 0) throw new Error('필수 열이 없습니다: ' + k); });
   const num = v => Math.round(Number(String(v == null ? '' : v).replace(/[^0-9.-]/g, '')) || 0);
-  const dt = v => String(v || '').trim().replace(/\./g, '-');
-  const data = rows.slice(hi + 1).filter(r => r.length > C.ty && r[C.ty]).map(r => ({
-    date: dt(r[C.d]), tdate: dt(C.td >= 0 ? r[C.td] : r[C.d]), type: r[C.ty], detail: r[C.de], name: r[C.nm],
+  const dt = v => { const s = String(v || '').trim(); return /^\d{8}$/.test(s) ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6)}` : s.replace(/\./g, '-'); };
+  const tyCol = C.ty >= 0 ? C.ty : C.de;
+  const data = rows.slice(hi + 1).filter(r => r.length > tyCol && r[tyCol]).map(r => ({
+    date: dt(r[C.d]), tdate: dt(C.td >= 0 ? r[C.td] : r[C.d]), type: C.ty >= 0 ? r[C.ty] : namuTypeFromDetail(r[C.de]), detail: r[C.de], name: r[C.nm],
     qty: num(r[C.q]), price: num(r[C.p]), settle: num(r[C.s]), bal: C.b >= 0 ? num(r[C.b]) : null,
     fee: C.f >= 0 ? num(r[C.f]) : 0, tax: C.tx >= 0 ? num(r[C.tx]) : 0 }));
   if (data.length > 1 && data[0].date >= data[data.length - 1].date) data.reverse();   // 최신순 → 시간순
@@ -2186,9 +2221,9 @@ document.getElementById('imp-file').addEventListener('change', e => {
 document.getElementById('imp-analyze-btn').addEventListener('click', async () => {
   const msg = document.getElementById('imp-msg'), f = document.getElementById('imp-file').files[0];
   msg.classList.remove('hidden'); msg.style.color = 'var(--loss)';
-  if (!f) { msg.textContent = '나무증권 거래내역(.xls) 파일을 선택하세요.'; return; }
+  if (!f) { msg.textContent = '나무증권 거래내역(.csv 또는 .xls) 파일을 선택하세요.'; return; }
   try {
-    const rows = parseNamuBuffer(await f.arrayBuffer());
+    const rows = parseNamuBuffer(await f.arrayBuffer(), f.name);
     pendingImport = analyzeNamu(rows, document.getElementById('imp-owner').value, document.getElementById('imp-account').value);
     msg.textContent = `✅ ${pendingImport.items.length}행 분석 완료 — 아래 미리보기를 확인한 뒤 반영하세요.`; msg.style.color = 'var(--profit)';
     renderImportPreview();
