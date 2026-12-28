@@ -939,10 +939,10 @@ function renderAccountPerformanceTable(allHoldings){
       <td class="font-semibold">${accountLabel(type)}</td>
       <td class="mono">${fmtWon(buyAmt)}</td>
       <td class="mono">${fmtWon(evalAmt)}</td>
-      <td class="mono ${evalProfit>0?'text-[var(--profit)]':evalProfit<0?'text-[var(--loss)]':''}"><sup>${fmtWon(evalProfit)}</sup></td>
-      <td class="mono ${realizedProfit>0?'text-[var(--profit)]':realizedProfit<0?'text-[var(--loss)]':''}"><sup>${fmtWon(realizedProfit)}</sup></td>
-      <td class="mono font-bold ${totalProfit>0?'text-[var(--profit)]':totalProfit<0?'text-[var(--loss)]':''}"><sup>${fmtWon(totalProfit)}</sup></td>
-      <td class="mono font-bold ${roi>0?'text-[var(--profit)]':roi<0?'text-[var(--loss)]':''}"><sup>${roi>=0?'+':''}${roi.toFixed(2)}%</sup></td>
+      <td class="mono ${evalProfit>0?'text-[var(--profit)]':evalProfit<0?'text-[var(--loss)]':''}">${fmtWon(evalProfit)}</td>
+      <td class="mono ${realizedProfit>0?'text-[var(--profit)]':realizedProfit<0?'text-[var(--loss)]':''}">${fmtWon(realizedProfit)}</td>
+      <td class="mono font-bold ${totalProfit>0?'text-[var(--profit)]':totalProfit<0?'text-[var(--loss)]':''}">${fmtWon(totalProfit)}</td>
+      <td class="mono font-bold ${roi>0?'text-[var(--profit)]':roi<0?'text-[var(--loss)]':''}">${roi>=0?'+':''}${roi.toFixed(2)}%</td>
     `;
     tbody.appendChild(tr);
   });
@@ -1124,6 +1124,7 @@ function renderAssetClassTable(holdings, totalBuy){
       <td class="mono">${g.count}개</td>
       <td class="mono">${fmtWon(g.buyCost)}</td>
       <td class="mono">${fmtWon(g.evalAmount)}</td>
+      <td class="mono ${g.profit>0?'text-[var(--profit)]':g.profit<0?'text-[var(--loss)]':''}">${fmtWon(g.profit)}</td>
       <td class="mono" style="color:${roiColor}">${roi>=0?'+':''}${roi.toFixed(2)}%</td>
       <td class="mono" style="color:${contribColor}">${contribution>=0?'+':''}${contribution.toFixed(2)}%</td>
     `;
